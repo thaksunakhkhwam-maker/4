@@ -1,0 +1,276 @@
+-- ชื่อสคริปต์: CrimsonHub 5-in-1 (Fly / Speed / Jump / Invisible / Goto Player)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+
+-- ค่าเริ่มต้น
+local FLY_SPEED = 60
+local RUN_SPEED = 45
+local NORMAL_SPEED = 16
+local JUMP_POWER = 100
+local NORMAL_JUMP = 50
+
+local flying = false
+local speedEnabled = false
+local jumpEnabled = false
+local invisEnabled = false
+local guiVisible = true
+
+local linearVelocity: LinearVelocity? = nil
+local alignOrientation: AlignOrientation? = nil
+local attachment: Attachment? = nil
+local savedTransparency = {}
+
+local function getHumanoidAndRoot()
+	local character = player.Character
+	if not character then return nil, nil end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	return humanoid, root
+end
+
+local function applyStats()
+	local humanoid = getHumanoidAndRoot()
+	if not humanoid then return end
+
+	humanoid.WalkSpeed = speedEnabled and RUN_SPEED or NORMAL_SPEED
+	humanoid.UseJumpPower = true
+	humanoid.JumpPower = jumpEnabled and JUMP_POWER or NORMAL_JUMP
+end
+
+-- ฟังก์ชันล่องหน (Invisible)
+local function setInvisible(state: boolean)
+	local character = player.Character
+	if not character then return end
+
+	if state then
+		savedTransparency = {}
+		for _, obj in ipairs(character:GetDescendants()) do
+			if obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("Texture") then
+				savedTransparency[obj] = obj.Transparency
+				obj.Transparency = 1
+			elseif obj:IsA("BillboardGui") then
+				savedTransparency[obj] = obj.Enabled
+				obj.Enabled = false
+			end
+		end
+	else
+		for obj, val in pairs(savedTransparency) do
+			if obj and obj.Parent then
+				if obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("Texture") then
+					obj.Transparency = val
+				elseif obj:IsA("BillboardGui") then
+					obj.Enabled = val
+				end
+			end
+		end
+		savedTransparency = {}
+	end
+end
+
+-- ฟังก์ชันบิน (Fly)
+local function stopFly()
+	flying = false
+	if linearVelocity then linearVelocity:Destroy() linearVelocity = nil end
+	if alignOrientation then alignOrientation:Destroy() alignOrientation = nil end
+	if attachment then attachment:Destroy() attachment = nil end
+
+	local humanoid = getHumanoidAndRoot()
+	if humanoid then
+		humanoid.PlatformStand = false
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+end
+
+local function startFly()
+	local humanoid, root = getHumanoidAndRoot()
+	if not humanoid or not root then return end
+
+	stopFly()
+	flying = true
+
+	humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+	humanoid.PlatformStand = true
+
+	local att = Instance.new("Attachment")
+	att.Name = "CrimsonFlyAttachment"
+	att.Parent = root
+	attachment = att
+
+	local lv = Instance.new("LinearVelocity")
+	lv.Name = "CrimsonFlyVelocity"
+	lv.MaxForce = math.huge
+	lv.VectorVelocity = Vector3.zero
+	lv.Attachment0 = att
+	lv.Parent = root
+	linearVelocity = lv
+
+	local ao = Instance.new("AlignOrientation")
+	ao.Name = "CrimsonFlyGyro"
+	ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	ao.Attachment0 = att
+	ao.MaxTorque = math.huge
+	ao.Responsiveness = 25
+	ao.CFrame = root.CFrame
+	ao.Parent = root
+	alignOrientation = ao
+end
+
+-- ค้นหาผู้เล่นจากชื่อหรือ DisplayName
+local function findPlayer(query: string)
+	local q = string.lower(query)
+	if q == "" then return nil end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			if string.lower(plr.Name):sub(1, #q) == q or string.lower(plr.DisplayName):sub(1, #q) == q then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+-- ฟังก์ชันวาร์ปไปหาผู้เล่นคนอื่น
+local function gotoPlayer(targetPlr: Player?)
+	if not targetPlr or not targetPlr.Character then return false end
+	local targetRoot = targetPlr.Character:FindFirstChild("HumanoidRootPart")
+	local _, myRoot = getHumanoidAndRoot()
+	if not targetRoot or not myRoot then return false end
+
+	myRoot.CFrame = targetRoot.CFrame * CFrame.new(0, 0, -4)
+	return true
+end
+
+-- ลบ GUI เก่าถ้ามี
+local playerGui = player:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("CrimsonHubGUI")
+if oldGui then oldGui:Destroy() end
+
+-- สีธีมแดง
+local THEME = {
+	Bg = Color3.fromRGB(32, 12, 16),
+	Header = Color3.fromRGB(145, 22, 34),
+	BtnOff = Color3.fromRGB(78, 22, 29),
+	BtnOn = Color3.fromRGB(220, 48, 62),
+	InputBg = Color3.fromRGB(54, 18, 24),
+	Stroke = Color3.fromRGB(215, 55, 70),
+	Close = Color3.fromRGB(95, 10, 18),
+}
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CrimsonHubGUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local toggleIcon = Instance.new("TextButton")
+toggleIcon.Size = UDim2.fromOffset(105, 30)
+toggleIcon.Position = UDim2.fromOffset(20, 80)
+toggleIcon.BackgroundColor3 = THEME.Header
+toggleIcon.Text = "Hide Menu"
+toggleIcon.TextColor3 = Color3.new(1, 1, 1)
+toggleIcon.Font = Enum.Font.GothamBold
+toggleIcon.TextSize = 12
+toggleIcon.BorderSizePixel = 0
+toggleIcon.Parent = screenGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(240, 315)
+frame.Position = UDim2.fromOffset(20, 118)
+frame.BackgroundColor3 = THEME.Bg
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+
+local frameStroke = Instance.new("UIStroke")
+frameStroke.Color = THEME.Stroke
+frameStroke.Thickness = 1.5
+frameStroke.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -36, 0, 36)
+title.BackgroundColor3 = THEME.Header
+title.Text = "  CrimsonHub Red"
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.BorderSizePixel = 0
+title.Parent = frame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(36, 36)
+closeBtn.Position = UDim2.new(1, -36, 0, 0)
+closeBtn.BackgroundColor3 = THEME.Close
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = frame
+
+local function setGuiVisible(visible: boolean)
+	guiVisible = visible
+	frame.Visible = visible
+	toggleIcon.Text = visible and "Hide Menu" or "Show Menu"
+end
+
+toggleIcon.MouseButton1Click:Connect(function()
+	setGuiVisible(not guiVisible)
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	setGuiVisible(false)
+end)
+
+local function makeButton(text, yPos, onClick)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -20, 0, 34)
+	btn.Position = UDim2.fromOffset(10, yPos)
+	btn.BackgroundColor3 = THEME.BtnOff
+	btn.Text = text .. ": OFF"
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 13
+	btn.BorderSizePixel = 0
+	btn.Parent = frame
+
+	btn.MouseButton1Click:Connect(function()
+		local state = onClick()
+		btn.Text = text .. (state and ": ON" or ": OFF")
+		btn.BackgroundColor3 = state and THEME.BtnOn or THEME.BtnOff
+	end)
+	return btn
+end
+
+local flyBtn = makeButton("Fly (F)", 46, function()
+	if flying then stopFly() else startFly() end
+	return flying
+end)
+
+makeButton("Speed", 86, function()
+	speedEnabled = not speedEnabled
+	applyStats()
+	return speedEnabled
+end)
+
+makeButton("Jump", 126, function()
+	jumpEnabled = not jumpEnabled
+	applyStats()
+	return jumpEnabled
+end)
+
+makeButton("Invisible", 166, function()
+	invisEnabled = not invisEnabled
+	setInvisible(invisEnabled)
+	return invisEnabled
+end)
+
+-- ช่องพิมพ์ชื่อผู้เล่น + ปุ่มวาร์ปไปหา
+local nameBox = Instance.new("TextBox")
+nameBox.Size = UDim2.new(1, -20, 0, 32)
+nameBox.Position = UDim2.fromOffset(10, 212)
+nameBox.Background
